@@ -1165,7 +1165,15 @@ function toSummary(row) {
 }
 async function listAllIpos() {
   ensureInitialized();
-  return iposStore.map(toSummary).sort((a, b) => {
+  const deduped = /* @__PURE__ */ new Map();
+  for (const row of iposStore) {
+    const key = `${row.companyName.trim().toLowerCase()}|${row.openDate ?? ""}`;
+    const existing = deduped.get(key);
+    if (!existing || (row.dataCoveragePct ?? 0) > (existing.dataCoveragePct ?? 0)) {
+      deduped.set(key, row);
+    }
+  }
+  return [...deduped.values()].map(toSummary).sort((a, b) => {
     const rankA = STATUS_PRIORITY[a.status] ?? 9;
     const rankB = STATUS_PRIORITY[b.status] ?? 9;
     if (rankA !== rankB) return rankA - rankB;
@@ -1832,7 +1840,17 @@ async function mapInBatches(items, batchSize, fn) {
   }
   return results;
 }
+var activeUpstoxSync = null;
 async function syncUpstoxIposToDb(accessToken, options = {}) {
+  if (activeUpstoxSync) {
+    return activeUpstoxSync;
+  }
+  activeUpstoxSync = runSyncUpstoxIposToDb(accessToken, options).finally(() => {
+    activeUpstoxSync = null;
+  });
+  return activeUpstoxSync;
+}
+async function runSyncUpstoxIposToDb(accessToken, options = {}) {
   const replaceSampleData = options.replaceSampleData ?? true;
   const includeHistorical = options.includeHistorical ?? false;
   const [openList, upcomingList, closedList, listedList] = await Promise.all([
@@ -2118,7 +2136,7 @@ async function syncUpstoxIposToDb(accessToken, options = {}) {
     const subText = subscriptionTotal !== null ? ` \xB7 Subscription ${subscriptionTotal.toFixed(2)}x` : "";
     const verdictSummary = `Live ${boardType} IPO (${status}) \xB7 Price band ${priceDesc} \xB7 Issue size ${sizeDesc}${subText}. Restated RHP financials & peer multiples pending DRHP AI extraction.`;
     const businessSummary = `${companyName} (${symbol}) operates in ${sector}, scheduled on ${exchange}${isin ? ` (ISIN: ${isin})` : ""}. Metadata synced live from exchange feed.`;
-    const existing = existingBySlug.get(slug);
+    const existing = iposStore.find((r) => r.slug === slug) ?? existingBySlug.get(slug);
     let ipoId;
     if (existing) {
       ipoId = existing.id;

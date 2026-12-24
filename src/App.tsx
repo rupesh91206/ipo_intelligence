@@ -118,21 +118,23 @@ export default function App() {
 
   // Keep the richer copy of an IPO so a cold Vercel serverless instance never overwrites enriched data
   const mergeIposMonotonic = useCallback((prev: IpoSummary[], incoming: IpoSummary[]): IpoSummary[] => {
-    if (prev.length === 0) return incoming;
     const prevBySlug = new Map(prev.map((i) => [i.slug, i]));
-    return incoming.map((next) => {
-      const existing = prevBySlug.get(next.slug);
-      if (!existing) return next;
+    const deduped = new Map<string, IpoSummary>();
+    for (const next of incoming) {
+      const existing = deduped.get(next.slug) ?? prevBySlug.get(next.slug);
+      if (!existing) {
+        deduped.set(next.slug, next);
+        continue;
+      }
       const existingCov = existing.dataCoveragePct ?? 0;
       const nextCov = next.dataCoveragePct ?? 0;
-      if (existingCov > nextCov) {
-        return existing;
+      if (existingCov > nextCov || (existing.overallScore !== null && next.overallScore === null)) {
+        deduped.set(next.slug, existing);
+      } else {
+        deduped.set(next.slug, next);
       }
-      if (existing.overallScore !== null && next.overallScore === null) {
-        return existing;
-      }
-      return next;
-    });
+    }
+    return [...deduped.values()];
   }, []);
 
   const refreshIposSilent = useCallback(async () => {

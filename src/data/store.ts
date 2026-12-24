@@ -311,7 +311,15 @@ function toSummary(row: StoredIpoRecord): IpoSummary {
 
 export async function listAllIpos(): Promise<IpoSummary[]> {
   ensureInitialized();
-  return iposStore
+  const deduped = new Map<string, StoredIpoRecord>();
+  for (const row of iposStore) {
+    const key = `${row.companyName.trim().toLowerCase()}|${row.openDate ?? ''}`;
+    const existing = deduped.get(key);
+    if (!existing || (row.dataCoveragePct ?? 0) > (existing.dataCoveragePct ?? 0)) {
+      deduped.set(key, row);
+    }
+  }
+  return [...deduped.values()]
     .map(toSummary)
     .sort((a, b) => {
       const rankA = STATUS_PRIORITY[a.status] ?? 9;

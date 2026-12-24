@@ -283,7 +283,30 @@ async function mapInBatches<T, R>(items: T[], batchSize: number, fn: (item: T) =
   return results;
 }
 
+let activeUpstoxSync: Promise<{
+  syncedCount: number;
+  liveQuotesUpdated: number;
+  breakdown: Record<IpoStatus, number>;
+}> | null = null;
+
 export async function syncUpstoxIposToDb(
+  accessToken: string,
+  options: { replaceSampleData?: boolean; includeHistorical?: boolean } = {},
+): Promise<{
+  syncedCount: number;
+  liveQuotesUpdated: number;
+  breakdown: Record<IpoStatus, number>;
+}> {
+  if (activeUpstoxSync) {
+    return activeUpstoxSync;
+  }
+  activeUpstoxSync = runSyncUpstoxIposToDb(accessToken, options).finally(() => {
+    activeUpstoxSync = null;
+  });
+  return activeUpstoxSync;
+}
+
+async function runSyncUpstoxIposToDb(
   accessToken: string,
   options: { replaceSampleData?: boolean; includeHistorical?: boolean } = {},
 ): Promise<{
@@ -648,7 +671,7 @@ export async function syncUpstoxIposToDb(
     const verdictSummary = `Live ${boardType} IPO (${status}) · Price band ${priceDesc} · Issue size ${sizeDesc}${subText}. Restated RHP financials & peer multiples pending DRHP AI extraction.`;
     const businessSummary = `${companyName} (${symbol}) operates in ${sector}, scheduled on ${exchange}${isin ? ` (ISIN: ${isin})` : ''}. Metadata synced live from exchange feed.`;
 
-    const existing = existingBySlug.get(slug);
+    const existing = iposStore.find((r) => r.slug === slug) ?? existingBySlug.get(slug);
     let ipoId: number;
 
     if (existing) {
