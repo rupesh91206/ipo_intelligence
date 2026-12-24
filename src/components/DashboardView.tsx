@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, GitCompare } from 'lucide-react';
+import { ArrowRight, GitCompare, RefreshCw } from 'lucide-react';
 import type { IpoSummary } from '../types/ipo.ts';
 import type { EnrichmentStatus } from './UpstoxSyncPanel.tsx';
+import { safeReadJson } from '../lib/http.ts';
 import {
   formatDateRange,
   formatDisplayDate,
@@ -31,9 +32,31 @@ export default function DashboardView({
   onOpenIpo,
   onToggleCompare,
   onNavigateScreener,
+  onUpstoxSynced,
 }: DashboardViewProps) {
   const [boardFilter, setBoardFilter] = useState<'All' | 'Mainboard' | 'SME'>('All');
   const [statusFilter, setStatusFilter] = useState<'Open' | 'Upcoming'>('Open');
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  async function handleSyncOpenIpos() {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const res = await fetch('/api/upstox/sync', { method: 'POST' });
+      const data = await safeReadJson<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to sync live IPOs.');
+      }
+      await onUpstoxSynced();
+      setBoardFilter('All');
+      setStatusFilter('Open');
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Failed to sync live IPOs.');
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const filtered = useMemo(() => {
     const list = ipos.filter((i) => {
@@ -92,27 +115,52 @@ export default function DashboardView({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Filter by listing board"
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700 self-start"
-        >
-          {(['All', 'Mainboard', 'SME'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setBoardFilter(tab)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                boardFilter === tab
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              {tab === 'All' ? `All (${activeScopeIpos.length})` : tab === 'Mainboard' ? `Mainboard (${mainboardCount})` : `SME (${smeCount})`}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
+          <div
+            role="group"
+            aria-label="Filter by listing board"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700"
+          >
+            {(['All', 'Mainboard', 'SME'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setBoardFilter(tab)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  boardFilter === tab
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {tab === 'All' ? `All (${activeScopeIpos.length})` : tab === 'Mainboard' ? `Mainboard (${mainboardCount})` : `SME (${smeCount})`}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleSyncOpenIpos()}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 shadow-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span>{syncing ? 'Syncing...' : 'Sync'}</span>
+          </button>
         </div>
       </div>
+
+      {syncError && (
+        <div role="alert" className="px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
+          <span>{syncError}</span>
+          <button
+            type="button"
+            onClick={() => setSyncError(null)}
+            className="font-semibold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* 6-Metric Open & Upcoming KPI Grid */}
       <section aria-label="IPO Market Overview" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
