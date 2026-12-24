@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { computeBacktestAnalytics } from './src/lib/backtestEngine.ts';
 import { analyzeDrhpWithGemini, askAnalystAboutIpo } from './src/lib/geminiAnalyst.ts';
 import {
@@ -389,9 +388,28 @@ app.post('/api/upstox/refresh-quotes', async (req, res) => {
   }
 });
 
+// Auto-sync live Upstox IPOs once on cold start if store is empty and server token is set
+let coldStartSyncPromise: Promise<void> | null = null;
+async function ensureLiveSyncIfEmpty(): Promise<void> {
+  ensureInitialized();
+  if (iposStore.length > 0) return;
+  const envToken = process.env['UPSTOX_ACCESS_TOKEN']?.trim();
+  if (!envToken) return;
+  if (!coldStartSyncPromise) {
+    coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false })
+      .then(() => undefined)
+      .catch((err) => {
+        console.error('Cold-start Upstox sync failed:', err);
+        coldStartSyncPromise = null;
+      });
+  }
+  await coldStartSyncPromise;
+}
+
 // Public IPO market & research endpoints
 app.get('/api/ipos', async (_req, res) => {
   try {
+    await ensureLiveSyncIfEmpty();
     const data = await listAllIpos();
     res.json({ ipos: data });
   } catch (error) {
@@ -765,10 +783,15 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
 
+export { app };
+
+export default app;
+
 const PORT = 3000;
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -787,4 +810,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env['VERCEL']) {
+  startServer();
+}
