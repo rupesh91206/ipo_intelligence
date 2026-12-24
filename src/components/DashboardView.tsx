@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, GitCompare } from 'lucide-react';
 import type { IpoSummary } from '../types/ipo.ts';
-import UpstoxSyncPanel, { type EnrichmentStatus } from './UpstoxSyncPanel.tsx';
+import type { EnrichmentStatus } from './UpstoxSyncPanel.tsx';
 import {
   formatDateRange,
   formatDisplayDate,
@@ -31,11 +31,6 @@ export default function DashboardView({
   onOpenIpo,
   onToggleCompare,
   onNavigateScreener,
-  onUpstoxSynced,
-  enrichmentStatus,
-  isBatchEnriching,
-  onStartBatchEnrich,
-  onPauseBatchEnrich,
 }: DashboardViewProps) {
   const [boardFilter, setBoardFilter] = useState<'All' | 'Mainboard' | 'SME'>('All');
   const [statusFilter, setStatusFilter] = useState<'Open' | 'Upcoming'>('Open');
@@ -118,15 +113,6 @@ export default function DashboardView({
           ))}
         </div>
       </div>
-
-      {/* Compact Live IPO Sync Toolbar */}
-      <UpstoxSyncPanel
-        onSynced={onUpstoxSynced}
-        enrichmentStatus={enrichmentStatus}
-        isBatchEnriching={isBatchEnriching}
-        onStartBatchEnrich={onStartBatchEnrich}
-        onPauseBatchEnrich={onPauseBatchEnrich}
-      />
 
       {/* 6-Metric Open & Upcoming KPI Grid */}
       <section aria-label="IPO Market Overview" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
