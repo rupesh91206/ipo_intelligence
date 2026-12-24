@@ -1,0 +1,6 @@
+{
+  "name": "IPO Intelligence",
+  "description": "Professional Indian IPO equity research, 15-category deterministic scoring, historical backtesting, and beginner-friendly analysis for NSE and BSE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
