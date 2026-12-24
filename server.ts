@@ -428,6 +428,7 @@ app.get('/api/ipos', async (_req, res) => {
 
 app.get('/api/ipos/enrichment-status', async (_req, res) => {
   try {
+    await ensureLiveSyncIfEmpty();
     const status = await getEnrichmentStatusAndPendingSlugs();
     res.json(status);
   } catch (error) {
@@ -438,6 +439,7 @@ app.get('/api/ipos/enrichment-status', async (_req, res) => {
 
 app.post('/api/ipos/enrich-batch', async (req, res) => {
   try {
+    await ensureLiveSyncIfEmpty();
     const body = (req.body ?? {}) as { limit?: number; slugs?: string[] };
     const limit = Math.max(1, Math.min(2, Number(body.limit) || 1));
     const status = await getEnrichmentStatusAndPendingSlugs();
@@ -498,6 +500,7 @@ app.post('/api/ipos/enrich-batch', async (req, res) => {
 
 app.post('/api/ipos/:slug/enrich', async (req, res) => {
   try {
+    await ensureLiveSyncIfEmpty();
     const { force } = (req.body ?? {}) as { force?: boolean };
     const updated = await enrichIpoWithGroundedResearch(req.params.slug, { force: Boolean(force) });
     res.json(updated);
@@ -510,6 +513,7 @@ app.post('/api/ipos/:slug/enrich', async (req, res) => {
 
 app.get('/api/ipos/:slug', async (req, res) => {
   try {
+    await ensureLiveSyncIfEmpty();
     const detail = await getIpoDetailBySlug(req.params.slug);
     if (!detail) {
       res.status(404).json({ error: 'IPO record not found.' });
