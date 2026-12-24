@@ -14,6 +14,7 @@ export interface EnrichmentStatus {
   totalCount: number;
   analyzedCount: number;
   pendingCount: number;
+  pendingSlugs?: string[];
 }
 
 interface UpstoxSyncPanelProps {

@@ -71,6 +71,7 @@ export default function App() {
 
   const batchActiveRef = useRef(false);
   const batchPausedRef = useRef(false);
+  const attemptedSlugsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -125,7 +126,7 @@ export default function App() {
         const iposData = await safeReadJson<{ ipos?: IpoSummary[] }>(iposRes);
         setIpos(iposData.ipos ?? []);
       }
-      if (statusRes.ok) {
+      if (statusRes.ok && !batchActiveRef.current) {
         const st = await safeReadJson<EnrichmentStatus>(statusRes);
         setEnrichmentStatus(st);
       }
@@ -134,19 +135,47 @@ export default function App() {
     }
   }, []);
 
-  const runBatchEnrichment = useCallback(async () => {
+  const runBatchEnrichment = useCallback(async (initialPendingSlugs?: string[]) => {
     if (batchActiveRef.current) return;
     batchActiveRef.current = true;
     batchPausedRef.current = false;
     setIsBatchEnriching(true);
 
+    const MAX_BATCH_ITERATIONS = 30;
     let consecutiveFailures = 0;
+    let iterations = 0;
+
     try {
-      while (!batchPausedRef.current) {
+      let queue = Array.isArray(initialPendingSlugs)
+        ? initialPendingSlugs.filter((slug) => !attemptedSlugsRef.current.has(slug))
+        : [];
+
+      if (queue.length === 0) {
+        const statusRes = await fetch('/api/ipos/enrichment-status');
+        if (statusRes.ok) {
+          const st = await safeReadJson<EnrichmentStatus>(statusRes);
+          if (Array.isArray(st.pendingSlugs)) {
+            queue = st.pendingSlugs.filter((slug) => !attemptedSlugsRef.current.has(slug));
+          }
+        }
+      }
+
+      if (queue.length === 0) return;
+
+      const totalCountGuess = queue.length + attemptedSlugsRef.current.size;
+
+      while (!batchPausedRef.current && queue.length > 0 && iterations < MAX_BATCH_ITERATIONS) {
+        iterations += 1;
+        const batchSlugs = queue.slice(0, 2);
+        queue = queue.slice(2);
+        for (const s of batchSlugs) {
+          attemptedSlugsRef.current.add(s);
+        }
+
         const res = await fetch('/api/ipos/enrich-batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ limit: 1 }),
+          body: JSON.stringify({ limit: batchSlugs.length, slugs: batchSlugs }),
         });
         const data = await safeReadJson<{
           processed?: number;
@@ -162,13 +191,16 @@ export default function App() {
           throw new Error(data.error || 'Batch IPO research failed.');
         }
 
-        if (typeof data.totalCount === 'number' && typeof data.analyzedCount === 'number') {
-          setEnrichmentStatus({
-            totalCount: data.totalCount,
-            analyzedCount: data.analyzedCount,
-            pendingCount: data.remainingCount ?? 0,
-          });
-        }
+        const total = typeof data.totalCount === 'number' && data.totalCount > 0 ? data.totalCount : totalCountGuess;
+        const clientAnalyzed = Math.min(total, total - queue.length);
+        const serverAnalyzed = typeof data.analyzedCount === 'number' ? data.analyzedCount : 0;
+        const displayAnalyzed = Math.max(clientAnalyzed, serverAnalyzed);
+
+        setEnrichmentStatus({
+          totalCount: total,
+          analyzedCount: Math.min(total, displayAnalyzed),
+          pendingCount: queue.length,
+        });
 
         await refreshIposSilent();
 
@@ -179,10 +211,6 @@ export default function App() {
           }
         } else {
           consecutiveFailures = 0;
-        }
-
-        if ((data.remainingCount ?? 0) <= 0 || (data.processed ?? 0) === 0) {
-          break;
         }
       }
     } catch (err) {
@@ -228,8 +256,11 @@ export default function App() {
       setAuditLogs(logData.logs ?? []);
       if (enrData) {
         setEnrichmentStatus(enrData as EnrichmentStatus);
-        if ((enrData.pendingCount ?? 0) > 0 && !batchPausedRef.current) {
-          void runBatchEnrichment();
+        const unattempted = (enrData.pendingSlugs ?? []).filter(
+          (slug) => !attemptedSlugsRef.current.has(slug),
+        );
+        if (unattempted.length > 0 && !batchPausedRef.current) {
+          void runBatchEnrichment(unattempted);
         }
       }
     } catch (err) {
