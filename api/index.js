@@ -4158,15 +4158,22 @@ app.post("/api/upstox/refresh-quotes", async (req, res) => {
     res.status(status).json({ error: msg });
   }
 });
+var AUTO_SYNC_TTL_MS = 5 * 60 * 1e3;
+var lastAutoSyncAt = 0;
 var coldStartSyncPromise = null;
 async function ensureLiveSyncIfEmpty() {
   ensureInitialized();
-  if (iposStore.length > 0) return;
   const envToken = process.env["UPSTOX_ACCESS_TOKEN"]?.trim();
   if (!envToken) return;
+  const isEmpty = iposStore.length === 0;
+  const isStale = Date.now() - lastAutoSyncAt > AUTO_SYNC_TTL_MS;
+  if (!isEmpty && !isStale) return;
   if (!coldStartSyncPromise) {
-    coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false }).then(() => void 0).catch((err) => {
-      console.error("Cold-start Upstox sync failed:", err);
+    coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false }).then(() => {
+      lastAutoSyncAt = Date.now();
+    }).catch((err) => {
+      console.error("Auto Upstox sync failed:", err);
+    }).finally(() => {
       coldStartSyncPromise = null;
     });
   }

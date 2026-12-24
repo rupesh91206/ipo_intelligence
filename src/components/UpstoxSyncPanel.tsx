@@ -101,8 +101,19 @@ export default function UpstoxSyncPanel({
         void runLiveSync();
       }
     });
+
+    // Periodically check for newly listed / announced IPOs every 5 minutes
+    const interval = window.setInterval(() => {
+      fetchStatus().then((latest) => {
+        if (active && latest && latest.connected && latest.authMode === 'server_token') {
+          void runLiveSync();
+        }
+      });
+    }, 5 * 60 * 1000);
+
     return () => {
       active = false;
+      window.clearInterval(interval);
     };
   }, [fetchStatus, runLiveSync]);
 
@@ -111,20 +122,27 @@ export default function UpstoxSyncPanel({
   return (
     <div aria-label="Live IPO Sync" className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={runLiveSync}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? 'Syncing Live IPOs...' : 'Sync Live IPOs'}</span>
-          </button>
-
-          <span className="text-xs text-slate-500 dark:text-slate-400 hidden sm:inline">
-            Refresh exchange calendars, subscription bids, and grey market indicators
-          </span>
+        <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+          {syncing ? (
+            <>
+              <RefreshCw className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+              <span className="font-medium text-slate-800 dark:text-slate-100">Auto-syncing live IPOs...</span>
+            </>
+          ) : (
+            <>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  status.connected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                }`}
+              />
+              <span className="font-medium text-slate-800 dark:text-slate-100">
+                {status.connected ? 'Live auto-sync active' : 'Auto-sync waiting for Upstox token'}
+              </span>
+              <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">
+                · Checks automatically for new IPOs every 5 min
+              </span>
+            </>
+          )}
         </div>
 
         {enrichmentStatus && enrichmentStatus.totalCount > 0 && (

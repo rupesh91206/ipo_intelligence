@@ -388,18 +388,26 @@ app.post('/api/upstox/refresh-quotes', async (req, res) => {
   }
 });
 
-// Auto-sync live Upstox IPOs once on cold start if store is empty and server token is set
+// Auto-sync live Upstox IPOs on empty store or when cached data is older than 5 minutes
+const AUTO_SYNC_TTL_MS = 5 * 60 * 1000;
+let lastAutoSyncAt = 0;
 let coldStartSyncPromise: Promise<void> | null = null;
 async function ensureLiveSyncIfEmpty(): Promise<void> {
   ensureInitialized();
-  if (iposStore.length > 0) return;
   const envToken = process.env['UPSTOX_ACCESS_TOKEN']?.trim();
   if (!envToken) return;
+  const isEmpty = iposStore.length === 0;
+  const isStale = Date.now() - lastAutoSyncAt > AUTO_SYNC_TTL_MS;
+  if (!isEmpty && !isStale) return;
   if (!coldStartSyncPromise) {
     coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false })
-      .then(() => undefined)
+      .then(() => {
+        lastAutoSyncAt = Date.now();
+      })
       .catch((err) => {
-        console.error('Cold-start Upstox sync failed:', err);
+        console.error('Auto Upstox sync failed:', err);
+      })
+      .finally(() => {
         coldStartSyncPromise = null;
       });
   }

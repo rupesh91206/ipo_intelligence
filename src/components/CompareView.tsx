@@ -50,13 +50,18 @@ export default function CompareView({
     return Array.from(new Set([...validSelected, ...defaults])).slice(0, 3);
   }, [selectedSlugs, eligibleIpos]);
 
+  const activeSlugsKey = activeSlugs.join('|');
+
   useEffect(() => {
+    const slugs = activeSlugsKey ? activeSlugsKey.split('|') : [];
+    if (slugs.length === 0) return;
+
     let cancelled = false;
     async function loadAll() {
       setLoading(true);
       try {
         const loaded = await Promise.all(
-          activeSlugs.map(async (slug) => {
+          slugs.map(async (slug) => {
             const res = await fetch(`/api/ipos/${slug}`);
             if (!res.ok) return null;
             return await safeReadJson<IpoDetailBundle>(res);
@@ -69,11 +74,11 @@ export default function CompareView({
         if (!cancelled) setLoading(false);
       }
     }
-    if (activeSlugs.length > 0) loadAll();
+    loadAll();
     return () => {
       cancelled = true;
     };
-  }, [activeSlugs]);
+  }, [activeSlugsKey]);
 
   const radarOption = useMemo<EChartsOption>(() => {
     if (bundles.length === 0) return {};
@@ -267,13 +272,13 @@ export default function CompareView({
         ))}
       </section>
 
-      {loading ? (
+      {loading && bundles.length === 0 ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="h-[390px] rounded-xl bg-slate-200/70 dark:bg-slate-800/60 animate-pulse" />
           <div className="h-[390px] rounded-xl bg-slate-200/70 dark:bg-slate-800/60 animate-pulse" />
         </div>
       ) : (
-        <>
+        <div className={`space-y-7 transition-opacity duration-150 ${loading ? 'opacity-60' : 'opacity-100'}`}>
           {/* Radar & Financial Bar Charts */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
@@ -395,7 +400,7 @@ export default function CompareView({
               ))}
             </div>
           </section>
-        </>
+        </div>
       )}
     </div>
   );
