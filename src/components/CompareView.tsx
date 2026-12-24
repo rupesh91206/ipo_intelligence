@@ -38,7 +38,9 @@ export default function CompareView({
     );
     return [...filtered].sort((a, b) => {
       if (a.status !== b.status) return a.status === 'Open' ? -1 : 1;
-      return (a.openDate ?? '').localeCompare(b.openDate ?? '');
+      const dateCmp = (a.openDate ?? '').localeCompare(b.openDate ?? '');
+      if (dateCmp !== 0) return dateCmp;
+      return a.companyName.localeCompare(b.companyName);
     });
   }, [allIpos]);
 
@@ -68,7 +70,19 @@ export default function CompareView({
           }),
         );
         if (!cancelled) {
-          setBundles(loaded.filter((x): x is IpoDetailBundle => x !== null));
+          const valid = loaded.filter((x): x is IpoDetailBundle => x !== null);
+          setBundles((prev) => {
+            const prevBySlug = new Map(prev.map((b) => [b.summary.slug, b]));
+            return valid.map((next) => {
+              const existing = prevBySlug.get(next.summary.slug);
+              if (!existing) return next;
+              const existingCov = existing.summary.dataCoveragePct ?? 0;
+              const nextCov = next.summary.dataCoveragePct ?? 0;
+              if (existingCov > nextCov) return existing;
+              if (existing.summary.overallScore !== null && next.summary.overallScore === null) return existing;
+              return next;
+            });
+          });
         }
       } finally {
         if (!cancelled) setLoading(false);

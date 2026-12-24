@@ -116,6 +116,25 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  // Keep the richer copy of an IPO so a cold Vercel serverless instance never overwrites enriched data
+  const mergeIposMonotonic = useCallback((prev: IpoSummary[], incoming: IpoSummary[]): IpoSummary[] => {
+    if (prev.length === 0) return incoming;
+    const prevBySlug = new Map(prev.map((i) => [i.slug, i]));
+    return incoming.map((next) => {
+      const existing = prevBySlug.get(next.slug);
+      if (!existing) return next;
+      const existingCov = existing.dataCoveragePct ?? 0;
+      const nextCov = next.dataCoveragePct ?? 0;
+      if (existingCov > nextCov) {
+        return existing;
+      }
+      if (existing.overallScore !== null && next.overallScore === null) {
+        return existing;
+      }
+      return next;
+    });
+  }, []);
+
   const refreshIposSilent = useCallback(async () => {
     try {
       const [iposRes, statusRes] = await Promise.all([
@@ -124,7 +143,10 @@ export default function App() {
       ]);
       if (iposRes.ok) {
         const iposData = await safeReadJson<{ ipos?: IpoSummary[] }>(iposRes);
-        setIpos(iposData.ipos ?? []);
+        const incoming = iposData.ipos ?? [];
+        if (incoming.length > 0) {
+          setIpos((prev) => mergeIposMonotonic(prev, incoming));
+        }
       }
       if (statusRes.ok && !batchActiveRef.current) {
         const st = await safeReadJson<EnrichmentStatus>(statusRes);
@@ -133,7 +155,7 @@ export default function App() {
     } catch {
       // Ignore silent refresh error
     }
-  }, []);
+  }, [mergeIposMonotonic]);
 
   const runBatchEnrichment = useCallback(async (initialPendingSlugs?: string[]) => {
     if (batchActiveRef.current) return;
@@ -249,7 +271,7 @@ export default function App() {
 
       if (!iposRes.ok) throw new Error(iposData.error || 'Failed to load IPO listings.');
 
-      setIpos(iposData.ipos ?? []);
+      setIpos((prev) => mergeIposMonotonic(prev, iposData.ipos ?? []));
       setBacktestRows(btData.rows ?? []);
       setAlerts(alertsData.alerts ?? []);
       setScoringConfig(cfgData.config ?? []);
@@ -310,7 +332,16 @@ export default function App() {
       });
       const data = await safeReadJson<IpoDetailBundle & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to analyze IPO.');
-      setSelectedDetail(data);
+      setSelectedDetail((prev) => {
+        if (
+          prev &&
+          prev.summary.slug === data.summary.slug &&
+          (prev.summary.dataCoveragePct ?? 0) > (data.summary.dataCoveragePct ?? 0)
+        ) {
+          return prev;
+        }
+        return data;
+      });
       await refreshIposSilent();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Could not run grounded IPO analysis.');
