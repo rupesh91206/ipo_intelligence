@@ -5,6 +5,7 @@ import {
   ipoCategoryScoresStore,
   ipoDetailsStore,
   iposStore,
+  saveStateToRedis,
   scoringConfigStore,
 } from '../data/store.ts';
 import { DEFAULT_SCORING_WEIGHTS, evaluateIpoScore } from './scoringEngine.ts';
@@ -553,6 +554,7 @@ export async function enrichIpoWithGroundedResearch(
       if (detailRecord) {
         detailRecord.missingDataFlags = updatedFlags;
       }
+      await saveStateToRedis();
       const refreshed = await getIpoDetailBySlug(slug);
       return refreshed ?? current;
     }
@@ -1020,6 +1022,7 @@ export async function enrichIpoWithGroundedResearch(
       })),
     );
 
+    await saveStateToRedis();
     const updatedDetail = await getIpoDetailBySlug(slug);
     if (!updatedDetail) {
       throw new Error('Failed to reload enriched IPO profile.');

@@ -14,6 +14,7 @@ import {
   getAnalyticsSummary,
   getIpoDetailBySlug,
   getIstDateString,
+  getLastRedisSyncTimestamp,
   getUserWatchlist,
   iposStore,
   listAiReports,
@@ -22,10 +23,12 @@ import {
   listHistoricalBacktest,
   listPublicAlerts,
   listScoringConfig,
+  loadStateFromRedis,
   localUser,
   recalculateAllIpos,
   recordPageView,
   removeWatchlistItem,
+  saveStateToRedis,
   updateIpoMetricsAndRecalculate,
   updateScoringWeightsAndRecalculate,
   upsertWatchlistItem,
@@ -359,6 +362,7 @@ app.post('/api/upstox/sync', async (req, res) => {
 
   try {
     const result = await syncUpstoxIposToDb(accessToken, { replaceSampleData: true });
+    await saveStateToRedis(Date.now());
     res.json({ ok: true, ...result });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Upstox live IPO sync failed';
@@ -388,21 +392,21 @@ app.post('/api/upstox/refresh-quotes', async (req, res) => {
   }
 });
 
-// Auto-sync live Upstox IPOs on empty store or when cached data is older than 5 minutes
+// Hydrate shared state from Upstash Redis first; sync Upstox only if empty or stale (>5 min)
 const AUTO_SYNC_TTL_MS = 5 * 60 * 1000;
-let lastAutoSyncAt = 0;
 let coldStartSyncPromise: Promise<void> | null = null;
 async function ensureLiveSyncIfEmpty(): Promise<void> {
   ensureInitialized();
+  await loadStateFromRedis();
   const envToken = process.env['UPSTOX_ACCESS_TOKEN']?.trim();
   if (!envToken) return;
   const isEmpty = iposStore.length === 0;
-  const isStale = Date.now() - lastAutoSyncAt > AUTO_SYNC_TTL_MS;
+  const isStale = Date.now() - getLastRedisSyncTimestamp() > AUTO_SYNC_TTL_MS;
   if (!isEmpty && !isStale) return;
   if (!coldStartSyncPromise) {
     coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false })
-      .then(() => {
-        lastAutoSyncAt = Date.now();
+      .then(async () => {
+        await saveStateToRedis(Date.now());
       })
       .catch((err) => {
         console.error('Auto Upstox sync failed:', err);

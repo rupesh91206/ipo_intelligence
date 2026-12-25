@@ -6,6 +6,7 @@ import {
   ipoCategoryScoresStore,
   ipoDetailsStore,
   iposStore,
+  saveStateToRedis,
   scoringConfigStore,
   type StoredIpoRecord,
 } from '../data/store.ts';
@@ -872,6 +873,8 @@ async function runSyncUpstoxIposToDb(
       replacedSampleData: replaceSampleData,
     },
   });
+
+  await saveStateToRedis(Date.now());
 
   return {
     syncedCount: detailsArray.length,

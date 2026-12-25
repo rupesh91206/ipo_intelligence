@@ -1032,6 +1032,183 @@ var localUser = {
   }
 };
 var initialized = false;
+var lastRedisLoadAt = 0;
+var lastRedisSyncTimestamp = 0;
+var REDIS_SNAPSHOT_KEY = "ipo_intel:snapshot:v1";
+var REDIS_READ_COOLDOWN_MS = 1e4;
+function getRedisConfig() {
+  const url = (process.env["KV_REST_API_URL"] || process.env["UPSTASH_REDIS_REST_URL"] || "").trim().replace(/\/+$/, "");
+  const token = (process.env["KV_REST_API_TOKEN"] || process.env["UPSTASH_REDIS_REST_TOKEN"] || "").trim();
+  if (!url || !token) return null;
+  return { url, token };
+}
+function getLastRedisSyncTimestamp() {
+  return lastRedisSyncTimestamp;
+}
+async function redisCommand(command) {
+  const cfg = getRedisConfig();
+  if (!cfg) return null;
+  const resp = await fetch(cfg.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(command)
+  });
+  if (!resp.ok) {
+    throw new Error(`Upstash Redis HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (data.error) throw new Error(data.error);
+  return data.result ?? null;
+}
+var inFlightRedisLoad = null;
+async function loadStateFromRedis(force = false) {
+  ensureInitialized();
+  const cfg = getRedisConfig();
+  if (!cfg) return false;
+  const isEmpty = iposStore.length === 0;
+  if (!force && !isEmpty && Date.now() - lastRedisLoadAt < REDIS_READ_COOLDOWN_MS) {
+    return true;
+  }
+  if (inFlightRedisLoad) return inFlightRedisLoad;
+  inFlightRedisLoad = (async () => {
+    try {
+      const raw = await redisCommand(["GET", REDIS_SNAPSHOT_KEY]);
+      lastRedisLoadAt = Date.now();
+      if (typeof raw !== "string" || !raw) return false;
+      const snap = JSON.parse(raw);
+      if (!Array.isArray(snap.ipos) || snap.ipos.length === 0) return false;
+      const localBySlug = new Map(iposStore.map((r) => [r.slug, r]));
+      const mergedIpos = /* @__PURE__ */ new Map();
+      for (const item of snap.ipos) {
+        const hydrated = {
+          ...item,
+          updatedAtDate: item.updatedAtDate ? new Date(item.updatedAtDate) : new Date(item.updatedAt || Date.now())
+        };
+        const existing = localBySlug.get(hydrated.slug);
+        if (existing && (existing.dataCoveragePct ?? 0) > (hydrated.dataCoveragePct ?? 0)) {
+          mergedIpos.set(hydrated.slug, existing);
+        } else {
+          mergedIpos.set(hydrated.slug, hydrated);
+        }
+      }
+      const incomingIds = new Set([...mergedIpos.values()].map((r) => r.id));
+      const snapDetails = new Map(
+        Array.isArray(snap.details) ? snap.details : []
+      );
+      const snapCats = new Map(
+        Array.isArray(snap.categoryScores) ? snap.categoryScores : []
+      );
+      iposStore.length = 0;
+      for (const row of mergedIpos.values()) {
+        iposStore.push(row);
+        if (row.id >= nextIpoId) nextIpoId = row.id + 1;
+      }
+      for (const [id, detail] of snapDetails.entries()) {
+        if (!incomingIds.has(id)) continue;
+        const existing = ipoDetailsStore.get(id);
+        if (!existing || (detail.financialHistory?.length ?? 0) >= (existing.financialHistory?.length ?? 0)) {
+          ipoDetailsStore.set(id, detail);
+        }
+      }
+      for (const [id, cats] of snapCats.entries()) {
+        if (!incomingIds.has(id)) continue;
+        const existing = ipoCategoryScoresStore.get(id);
+        if (!existing || cats.length >= existing.length) {
+          ipoCategoryScoresStore.set(id, cats);
+        }
+      }
+      if (Array.isArray(snap.scoringConfig) && snap.scoringConfig.length > 0) {
+        scoringConfigStore.length = 0;
+        for (const c of snap.scoringConfig) {
+          scoringConfigStore.push({ ...c, updatedAt: new Date(c.updatedAt) });
+        }
+      }
+      if (Array.isArray(snap.alerts)) {
+        alertsStore.length = 0;
+        for (const a of snap.alerts) {
+          alertsStore.push({ ...a, createdAt: new Date(a.createdAt) });
+          if (a.id >= nextAlertId) nextAlertId = a.id + 1;
+        }
+      }
+      if (Array.isArray(snap.watchlists)) {
+        watchlistsStore.length = 0;
+        for (const w of snap.watchlists) {
+          watchlistsStore.push({ ...w, createdAt: new Date(w.createdAt) });
+          if (w.id >= nextWatchlistId) nextWatchlistId = w.id + 1;
+        }
+      }
+      if (Array.isArray(snap.auditLogs)) {
+        auditLogsStore.length = 0;
+        for (const l of snap.auditLogs) {
+          auditLogsStore.push({ ...l, createdAt: new Date(l.createdAt) });
+          if (l.id >= nextAuditLogId) nextAuditLogId = l.id + 1;
+        }
+      }
+      if (Array.isArray(snap.aiReports)) {
+        aiReportsStore.length = 0;
+        for (const r of snap.aiReports) {
+          aiReportsStore.push({ ...r, createdAt: new Date(r.createdAt) });
+          if (r.id >= nextAiReportId) nextAiReportId = r.id + 1;
+        }
+      }
+      if (typeof snap.lastAutoSyncAt === "number" && snap.lastAutoSyncAt > lastRedisSyncTimestamp) {
+        lastRedisSyncTimestamp = snap.lastAutoSyncAt;
+      }
+      return true;
+    } catch (err) {
+      console.error("Failed loading state from Upstash Redis:", err);
+      return false;
+    } finally {
+      inFlightRedisLoad = null;
+    }
+  })();
+  return inFlightRedisLoad;
+}
+async function saveStateToRedis(syncTimestamp) {
+  if (!getRedisConfig()) return;
+  if (typeof syncTimestamp === "number") {
+    lastRedisSyncTimestamp = syncTimestamp;
+  }
+  try {
+    const snap = {
+      version: 1,
+      savedAt: Date.now(),
+      lastAutoSyncAt: lastRedisSyncTimestamp,
+      ipos: iposStore.map((r) => ({
+        ...r,
+        updatedAtDate: r.updatedAtDate instanceof Date ? r.updatedAtDate.toISOString() : String(r.updatedAtDate)
+      })),
+      details: [...ipoDetailsStore.entries()],
+      categoryScores: [...ipoCategoryScoresStore.entries()],
+      scoringConfig: scoringConfigStore.map((c) => ({
+        ...c,
+        updatedAt: c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt)
+      })),
+      alerts: alertsStore.slice(-40).map((a) => ({
+        ...a,
+        createdAt: a.createdAt instanceof Date ? a.createdAt.toISOString() : String(a.createdAt)
+      })),
+      watchlists: watchlistsStore.map((w) => ({
+        ...w,
+        createdAt: w.createdAt instanceof Date ? w.createdAt.toISOString() : String(w.createdAt)
+      })),
+      auditLogs: auditLogsStore.slice(0, 40).map((l) => ({
+        ...l,
+        createdAt: l.createdAt instanceof Date ? l.createdAt.toISOString() : String(l.createdAt)
+      })),
+      aiReports: aiReportsStore.slice(0, 25).map((r) => ({
+        ...r,
+        createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt)
+      }))
+    };
+    await redisCommand(["SET", REDIS_SNAPSHOT_KEY, JSON.stringify(snap)]);
+  } catch (err) {
+    console.error("Failed saving state to Upstash Redis:", err);
+  }
+}
 function recalculateIpoScoreInStore(ipoRow, detailRow, weights, industryTailwindScore, moatConcentrationScore) {
   const isEnriched = detailRow.financialHistory.length > 0 || detailRow.strengths.length > 0;
   const resolvedIndustryScore = industryTailwindScore ?? (isEnriched ? 78 : 0);
@@ -2323,6 +2500,7 @@ async function runSyncUpstoxIposToDb(accessToken, options = {}) {
       replacedSampleData: replaceSampleData
     }
   });
+  await saveStateToRedis(Date.now());
   return {
     syncedCount: detailsArray.length,
     liveQuotesUpdated,
@@ -3472,6 +3650,7 @@ async function enrichIpoWithGroundedResearch(slug, options = {}) {
       if (detailRecord2) {
         detailRecord2.missingDataFlags = updatedFlags;
       }
+      await saveStateToRedis();
       const refreshed = await getIpoDetailBySlug(slug);
       return refreshed ?? current;
     }
@@ -3856,6 +4035,7 @@ async function enrichIpoWithGroundedResearch(slug, options = {}) {
         evidencePoints: cat.evidencePoints
       }))
     );
+    await saveStateToRedis();
     const updatedDetail = await getIpoDetailBySlug(slug);
     if (!updatedDetail) {
       throw new Error("Failed to reload enriched IPO profile.");
@@ -4150,6 +4330,7 @@ app.post("/api/upstox/sync", async (req, res) => {
   }
   try {
     const result = await syncUpstoxIposToDb(accessToken, { replaceSampleData: true });
+    await saveStateToRedis(Date.now());
     res.json({ ok: true, ...result });
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Upstox live IPO sync failed";
@@ -4177,18 +4358,18 @@ app.post("/api/upstox/refresh-quotes", async (req, res) => {
   }
 });
 var AUTO_SYNC_TTL_MS = 5 * 60 * 1e3;
-var lastAutoSyncAt = 0;
 var coldStartSyncPromise = null;
 async function ensureLiveSyncIfEmpty() {
   ensureInitialized();
+  await loadStateFromRedis();
   const envToken = process.env["UPSTOX_ACCESS_TOKEN"]?.trim();
   if (!envToken) return;
   const isEmpty = iposStore.length === 0;
-  const isStale = Date.now() - lastAutoSyncAt > AUTO_SYNC_TTL_MS;
+  const isStale = Date.now() - getLastRedisSyncTimestamp() > AUTO_SYNC_TTL_MS;
   if (!isEmpty && !isStale) return;
   if (!coldStartSyncPromise) {
-    coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false }).then(() => {
-      lastAutoSyncAt = Date.now();
+    coldStartSyncPromise = syncUpstoxIposToDb(envToken, { replaceSampleData: false }).then(async () => {
+      await saveStateToRedis(Date.now());
     }).catch((err) => {
       console.error("Auto Upstox sync failed:", err);
     }).finally(() => {

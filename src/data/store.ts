@@ -158,6 +158,232 @@ export const localUser: LocalUserProfile = {
 };
 
 let initialized = false;
+let lastRedisLoadAt = 0;
+let lastRedisSyncTimestamp = 0;
+const REDIS_SNAPSHOT_KEY = 'ipo_intel:snapshot:v1';
+const REDIS_READ_COOLDOWN_MS = 10_000; // Re-read from Redis at most every 10s per warm instance
+
+function getRedisConfig(): { url: string; token: string } | null {
+  const url = (process.env['KV_REST_API_URL'] || process.env['UPSTASH_REDIS_REST_URL'] || '').trim().replace(/\/+$/, '');
+  const token = (process.env['KV_REST_API_TOKEN'] || process.env['UPSTASH_REDIS_REST_TOKEN'] || '').trim();
+  if (!url || !token) return null;
+  return { url, token };
+}
+
+export function isRedisConfigured(): boolean {
+  return getRedisConfig() !== null;
+}
+
+export function getLastRedisSyncTimestamp(): number {
+  return lastRedisSyncTimestamp;
+}
+
+export function setLastRedisSyncTimestamp(ts: number): void {
+  lastRedisSyncTimestamp = ts;
+}
+
+interface RedisSnapshot {
+  version: 1;
+  savedAt: number;
+  lastAutoSyncAt: number;
+  ipos: Array<Omit<StoredIpoRecord, 'updatedAtDate'> & { updatedAtDate?: string }>;
+  details: Array<[number, StoredIpoDetailRecord]>;
+  categoryScores: Array<[number, IpoDetailBundle['categoryScores']]>;
+  scoringConfig: Array<Omit<StoredScoringConfig, 'updatedAt'> & { updatedAt: string }>;
+  alerts: Array<Omit<StoredAlert, 'createdAt'> & { createdAt: string }>;
+  watchlists: Array<Omit<StoredWatchlistItem, 'createdAt'> & { createdAt: string }>;
+  auditLogs: Array<Omit<StoredAuditLog, 'createdAt'> & { createdAt: string }>;
+  aiReports: Array<Omit<StoredAiReport, 'createdAt'> & { createdAt: string }>;
+}
+
+async function redisCommand(command: string[]): Promise<unknown> {
+  const cfg = getRedisConfig();
+  if (!cfg) return null;
+  const resp = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(command),
+  });
+  if (!resp.ok) {
+    throw new Error(`Upstash Redis HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as { result?: unknown; error?: string };
+  if (data.error) throw new Error(data.error);
+  return data.result ?? null;
+}
+
+let inFlightRedisLoad: Promise<boolean> | null = null;
+
+export async function loadStateFromRedis(force = false): Promise<boolean> {
+  ensureInitialized();
+  const cfg = getRedisConfig();
+  if (!cfg) return false;
+
+  const isEmpty = iposStore.length === 0;
+  if (!force && !isEmpty && Date.now() - lastRedisLoadAt < REDIS_READ_COOLDOWN_MS) {
+    return true;
+  }
+
+  if (inFlightRedisLoad) return inFlightRedisLoad;
+
+  inFlightRedisLoad = (async () => {
+    try {
+      const raw = await redisCommand(['GET', REDIS_SNAPSHOT_KEY]);
+      lastRedisLoadAt = Date.now();
+      if (typeof raw !== 'string' || !raw) return false;
+
+      const snap = JSON.parse(raw) as Partial<RedisSnapshot>;
+      if (!Array.isArray(snap.ipos) || snap.ipos.length === 0) return false;
+
+      // Merge monotonically with any richer records already in this warm instance
+      const localBySlug = new Map(iposStore.map((r) => [r.slug, r]));
+      const mergedIpos = new Map<string, StoredIpoRecord>();
+
+      for (const item of snap.ipos) {
+        const hydrated: StoredIpoRecord = {
+          ...item,
+          updatedAtDate: item.updatedAtDate ? new Date(item.updatedAtDate) : new Date(item.updatedAt || Date.now()),
+        };
+        const existing = localBySlug.get(hydrated.slug);
+        if (existing && (existing.dataCoveragePct ?? 0) > (hydrated.dataCoveragePct ?? 0)) {
+          mergedIpos.set(hydrated.slug, existing);
+        } else {
+          mergedIpos.set(hydrated.slug, hydrated);
+        }
+      }
+
+      const incomingIds = new Set([...mergedIpos.values()].map((r) => r.id));
+      const snapDetails = new Map<number, StoredIpoDetailRecord>(
+        Array.isArray(snap.details) ? snap.details : [],
+      );
+      const snapCats = new Map<number, IpoDetailBundle['categoryScores']>(
+        Array.isArray(snap.categoryScores) ? snap.categoryScores : [],
+      );
+
+      iposStore.length = 0;
+      for (const row of mergedIpos.values()) {
+        iposStore.push(row);
+        if (row.id >= nextIpoId) nextIpoId = row.id + 1;
+      }
+
+      for (const [id, detail] of snapDetails.entries()) {
+        if (!incomingIds.has(id)) continue;
+        const existing = ipoDetailsStore.get(id);
+        if (!existing || (detail.financialHistory?.length ?? 0) >= (existing.financialHistory?.length ?? 0)) {
+          ipoDetailsStore.set(id, detail);
+        }
+      }
+
+      for (const [id, cats] of snapCats.entries()) {
+        if (!incomingIds.has(id)) continue;
+        const existing = ipoCategoryScoresStore.get(id);
+        if (!existing || cats.length >= existing.length) {
+          ipoCategoryScoresStore.set(id, cats);
+        }
+      }
+
+      if (Array.isArray(snap.scoringConfig) && snap.scoringConfig.length > 0) {
+        scoringConfigStore.length = 0;
+        for (const c of snap.scoringConfig) {
+          scoringConfigStore.push({ ...c, updatedAt: new Date(c.updatedAt) });
+        }
+      }
+
+      if (Array.isArray(snap.alerts)) {
+        alertsStore.length = 0;
+        for (const a of snap.alerts) {
+          alertsStore.push({ ...a, createdAt: new Date(a.createdAt) });
+          if (a.id >= nextAlertId) nextAlertId = a.id + 1;
+        }
+      }
+
+      if (Array.isArray(snap.watchlists)) {
+        watchlistsStore.length = 0;
+        for (const w of snap.watchlists) {
+          watchlistsStore.push({ ...w, createdAt: new Date(w.createdAt) });
+          if (w.id >= nextWatchlistId) nextWatchlistId = w.id + 1;
+        }
+      }
+
+      if (Array.isArray(snap.auditLogs)) {
+        auditLogsStore.length = 0;
+        for (const l of snap.auditLogs) {
+          auditLogsStore.push({ ...l, createdAt: new Date(l.createdAt) });
+          if (l.id >= nextAuditLogId) nextAuditLogId = l.id + 1;
+        }
+      }
+
+      if (Array.isArray(snap.aiReports)) {
+        aiReportsStore.length = 0;
+        for (const r of snap.aiReports) {
+          aiReportsStore.push({ ...r, createdAt: new Date(r.createdAt) });
+          if (r.id >= nextAiReportId) nextAiReportId = r.id + 1;
+        }
+      }
+
+      if (typeof snap.lastAutoSyncAt === 'number' && snap.lastAutoSyncAt > lastRedisSyncTimestamp) {
+        lastRedisSyncTimestamp = snap.lastAutoSyncAt;
+      }
+
+      return true;
+    } catch (err) {
+      console.error('Failed loading state from Upstash Redis:', err);
+      return false;
+    } finally {
+      inFlightRedisLoad = null;
+    }
+  })();
+
+  return inFlightRedisLoad;
+}
+
+export async function saveStateToRedis(syncTimestamp?: number): Promise<void> {
+  if (!getRedisConfig()) return;
+  if (typeof syncTimestamp === 'number') {
+    lastRedisSyncTimestamp = syncTimestamp;
+  }
+
+  try {
+    const snap: RedisSnapshot = {
+      version: 1,
+      savedAt: Date.now(),
+      lastAutoSyncAt: lastRedisSyncTimestamp,
+      ipos: iposStore.map((r) => ({
+        ...r,
+        updatedAtDate: r.updatedAtDate instanceof Date ? r.updatedAtDate.toISOString() : String(r.updatedAtDate),
+      })),
+      details: [...ipoDetailsStore.entries()],
+      categoryScores: [...ipoCategoryScoresStore.entries()],
+      scoringConfig: scoringConfigStore.map((c) => ({
+        ...c,
+        updatedAt: c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt),
+      })),
+      alerts: alertsStore.slice(-40).map((a) => ({
+        ...a,
+        createdAt: a.createdAt instanceof Date ? a.createdAt.toISOString() : String(a.createdAt),
+      })),
+      watchlists: watchlistsStore.map((w) => ({
+        ...w,
+        createdAt: w.createdAt instanceof Date ? w.createdAt.toISOString() : String(w.createdAt),
+      })),
+      auditLogs: auditLogsStore.slice(0, 40).map((l) => ({
+        ...l,
+        createdAt: l.createdAt instanceof Date ? l.createdAt.toISOString() : String(l.createdAt),
+      })),
+      aiReports: aiReportsStore.slice(0, 25).map((r) => ({
+        ...r,
+        createdAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : String(r.createdAt),
+      })),
+    };
+
+    await redisCommand(['SET', REDIS_SNAPSHOT_KEY, JSON.stringify(snap)]);
+  } catch (err) {
+    console.error('Failed saving state to Upstash Redis:', err);
+  }
+}
 
 export function recalculateIpoScoreInStore(
   ipoRow: StoredIpoRecord,
